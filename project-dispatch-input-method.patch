@@ -1,0 +1,41 @@
+From 2a7d8f66c054057b90885edfccf8a2ce66f9fa06 Mon Sep 17 00:00:00 2001
+From: Sukbeom Kim <sukbeom.kim@gmail.com>
+Date: Wed, 30 Sep 2026 23:12:48 +0900
+Subject: [PATCH] project.el: Disable input methods for dispatch key
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+An active input method transforms the dispatch key.
+
+To reproduce:
+
+1. emacs -Q
+2. M-x set-input-method RET korean-hangul RET
+3. M-x project-switch-project and select a project
+4. Type 'f' in the dispatch menu
+
+With 'korean-hangul' active, the input method translates 'f' to 'ㄹ',
+which is not recognized by the dispatch menu. Temporarily bind
+'input-method-function' to nil while reading the dispatch key.
+
+Copyright-paperwork-exempt: yes
+---
+ lisp/progmodes/project.el | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/lisp/progmodes/project.el b/lisp/progmodes/project.el
+index 0b8befff6bc..c52f18ae0f2 100644
+--- a/lisp/progmodes/project.el
++++ b/lisp/progmodes/project.el
+@@ -2672,6 +2672,7 @@ project--switch-project-command
+          choice)
+     (while (not command)
+       (let* ((overriding-local-map commands-map)
++             (input-method-function nil)
+              (prompt (if project-switch-use-entire-map
+                          (project--keymap-prompt)
+                        (project--menu-prompt))))
+-- 
+2.53.0
+

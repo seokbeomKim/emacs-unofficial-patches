@@ -1,0 +1,241 @@
+diff --git a/src/androidfont.c b/src/androidfont.c
+index 6764058b235a196f17b9f7e6dacb4c87bce2e095..2f79978afab10557d244d7f14578ba225fe8efca 100644
+--- a/src/androidfont.c
++++ b/src/androidfont.c
+@@ -968,6 +968,7 @@ #define DO_CARDINAL_FIELD(field)					\
+   DO_CARDINAL_FIELD (lbearing);
+   DO_CARDINAL_FIELD (rbearing);
+   DO_CARDINAL_FIELD (width);
++  metrics->advance_delta = 0;
+   DO_CARDINAL_FIELD (ascent);
+   DO_CARDINAL_FIELD (descent);
+ 
+diff --git a/src/dispextern.h b/src/dispextern.h
+index b75bdff7bc68754d7067fbcd1543f736f2132fea..672b7f74f85ea46e94fc87a703d50d73be092108 100644
+--- a/src/dispextern.h
++++ b/src/dispextern.h
+@@ -2834,6 +2834,8 @@ #define OVERLAY_STRING_CHUNK_SIZE 16
+      line.  The value of current_x is automatically incremented by
+      pixel_width with each call to produce_glyphs.  */
+   int current_x;
++  /* Subpixel remainder at advance_x, in 16.16 pixels.  */
++  int advance_remainder, advance_x;
+ 
+   /* Pixel position within a display line with a wrap prefix.  Updated
+      to reflect current_x in produce_glyphs when producing glyphs from
+diff --git a/src/font.h b/src/font.h
+index b6db84aa10b3bed1c25cd020f964c5113c4c122b..6e629734910be82e76cb43c38cb2b26adb3440a5 100644
+--- a/src/font.h
++++ b/src/font.h
+@@ -414,6 +414,9 @@ #define FONT_ENCODING_NOT_DECIDED 255
+ struct font_metrics
+ {
+   short lbearing, rbearing, width, ascent, descent;
++  /* Difference between the layout advance and WIDTH, in 16.16 pixels.
++     Drivers providing integer metrics leave this zero.  */
++  int advance_delta;
+ };
+ 
+ struct font_bitmap
+diff --git a/src/ftcrfont.c b/src/ftcrfont.c
+index ac5f52eccc233cb3a974fc73d395955859c65d55..09d1fa8f87aa3af542c19634474c6ebe0b743815 100644
+--- a/src/ftcrfont.c
++++ b/src/ftcrfont.c
+@@ -108,6 +108,10 @@ ftcrfont_glyph_extents (struct font *font,
+ 	 small to accommodate a glyph with a higher phys_ascent.  */
+       cache->ascent = ceil (- extents.y_bearing - 1.0 / 256);
+       cache->descent = ceil (extents.height + extents.y_bearing);
++      cairo_scaled_font_glyph_extents (ftcrfont_info->layout_font,
++                                       &cr_glyph, 1, &extents);
++      cache->advance_delta = lround ((extents.x_advance - cache->width)
++                                     * 65536);
+     }
+ 
+   if (metrics)
+@@ -183,18 +187,26 @@ ftcrfont_open (struct frame *f, Lisp_Object entity, int pixel_size)
+ #endif
+   cairo_scaled_font_t *scaled_font
+     = cairo_scaled_font_create (font_face, &font_matrix, &ctm, options);
++  cairo_font_options_set_hint_metrics (options, CAIRO_HINT_METRICS_OFF);
++  cairo_scaled_font_t *layout_font
++    = cairo_scaled_font_create (font_face, &font_matrix, &ctm, options);
+   cairo_font_face_destroy (font_face);
+   cairo_font_options_destroy (options);
+   unblock_input ();
+   if (!scaled_font
+-      || cairo_scaled_font_status (scaled_font) != CAIRO_STATUS_SUCCESS)
++      || cairo_scaled_font_status (scaled_font) != CAIRO_STATUS_SUCCESS
++      || cairo_scaled_font_status (layout_font) != CAIRO_STATUS_SUCCESS)
+     {
++      cairo_scaled_font_destroy (scaled_font);
++      cairo_scaled_font_destroy (layout_font);
+       FcPatternDestroy (match);
+       return Qnil;
+     }
+   ft_face = cairo_ft_scaled_font_lock_face (scaled_font);
+   if (!ft_face)
+     {
++      cairo_scaled_font_destroy (scaled_font);
++      cairo_scaled_font_destroy (layout_font);
+       FcPatternDestroy (match);
+       return Qnil;
+     }
+@@ -215,6 +227,7 @@ ftcrfont_open (struct frame *f, Lisp_Object entity, int pixel_size)
+ 
+   ftcrfont_info = (struct font_info *) font;
+   ftcrfont_info->cr_scaled_font = scaled_font;
++  ftcrfont_info->layout_font = layout_font;
+ 
+   /* This means that there's no need of transformation.  */
+   ftcrfont_info->matrix.xx = 0;
+@@ -357,6 +370,8 @@ ftcrfont_close (struct font *font)
+     {
+       cairo_scaled_font_destroy (ftcrfont_info->cr_scaled_font);
+       ftcrfont_info->cr_scaled_font = NULL;
++      cairo_scaled_font_destroy (ftcrfont_info->layout_font);
++      ftcrfont_info->layout_font = NULL;
+     }
+   unblock_input ();
+ }
+@@ -607,9 +622,15 @@ ftcrfont_draw (struct glyph_string *s,
+       glyphs[i].index = s->char2b[from + i];
+       glyphs[i].x = x;
+       glyphs[i].y = y;
+-      x += (s->padding_p ? 1 : ftcrfont_glyph_extents (s->font,
+-                                                       glyphs[i].index,
+-                                                       NULL));
++      if (s->first_glyph->type == CHAR_GLYPH)
++        {
++          struct glyph *g = s->first_glyph + from + i;
++          x += g->pixel_width;
++          if (g->left_box_line_p && s->face->box != FACE_NO_BOX)
++            x -= max (0, s->face->box_vertical_line_width);
++        }
++      else
++        x += ftcrfont_glyph_extents (s->font, glyphs[i].index, NULL);
+     }
+ #ifndef USE_BE_CAIRO
+ #ifdef HAVE_X_WINDOWS
+diff --git a/src/ftfont.h b/src/ftfont.h
+index ee56e2d7608a4c8b384a145f5104ba4bbae60f04..3a846983372c4ce56919dcda013f0d87b1c951cc 100644
+--- a/src/ftfont.h
++++ b/src/ftfont.h
+@@ -69,6 +69,7 @@ #define EMACS_FTFONT_H
+ 
+ #if defined (USE_CAIRO) || defined (USE_BE_CAIRO)
+   cairo_scaled_font_t *cr_scaled_font;
++  cairo_scaled_font_t *layout_font;
+   /* Scale factor from the bitmap strike metrics in 1/64 pixels, used
+      as the hb_position_t value in HarfBuzz, to those in (scaled)
+      pixels.  The value is 0 for scalable fonts.  */
+diff --git a/src/haikufont.c b/src/haikufont.c
+index cc9cb47b39535e36db4ddbc0f654db8ff283b49f..6ae488ef40bfb56e956e8c6307f4596d9985083d 100644
+--- a/src/haikufont.c
++++ b/src/haikufont.c
+@@ -970,6 +970,7 @@ haikufont_glyph_extents (struct font *font, unsigned code,
+       cache->lbearing = lb;
+       cache->rbearing = rb;
+       cache->width = advance;
++      cache->advance_delta = 0;
+       cache->ascent = font->ascent;
+       cache->descent = font->descent;
+     }
+diff --git a/src/xdisp.c b/src/xdisp.c
+index 166376a63700606dafcac4c2b325795818c80c13..028cb30ff6a021614e7bbe24da67e331ecde2ffb 100644
+--- a/src/xdisp.c
++++ b/src/xdisp.c
+@@ -31256,6 +31256,7 @@ get_per_char_metric (struct font *font, const unsigned *char2b)
+   if (*char2b == FONT_INVALID_CODE)
+     return NULL;
+ 
++  metrics.advance_delta = 0;
+   font->driver->text_extents (font, char2b, 1, &metrics);
+   return &metrics;
+ }
+@@ -33600,6 +33601,8 @@ gui_produce_glyphs (struct it *it)
+   int extra_line_spacing = it->extra_line_spacing;
+   int extra_line_spacing_above = it->extra_line_spacing_above;
+ 
++  if (it->current_x == 0 || it->current_x != it->advance_x)
++    it->advance_remainder = 0;
+   it->glyph_not_available_p = false;
+ 
+   if (it->what == IT_CHARACTER)
+@@ -33664,6 +33667,15 @@ gui_produce_glyphs (struct it *it)
+ 	      it->phys_ascent = pcm->ascent + boff;
+ 	      it->phys_descent = pcm->descent - boff;
+ 	      it->pixel_width = pcm->width;
++	      if (it->area == TEXT_AREA && pcm->advance_delta)
++		{
++		  /* Round the endpoint.  Carry the remainder into the next
++		     advance, including across font and face changes.  */
++		  int delta = it->advance_remainder + pcm->advance_delta;
++		  int pixels = (delta + 32768) >> 16;
++		  it->pixel_width += pixels;
++		  it->advance_remainder = delta - pixels * 65536;
++		}
+ 	      /* Don't use font-global values for ascent and descent
+ 		 if they result in an exceedingly large line height.  */
+ 	      if (it->override_ascent < 0)
+@@ -33748,7 +33760,7 @@ gui_produce_glyphs (struct it *it)
+ 	      /* If characters with lbearing or rbearing are displayed
+ 		 in this line, record that fact in a flag of the
+ 		 glyph row.  This is used to optimize X output code.  */
+-	      if (pcm && (pcm->lbearing < 0 || pcm->rbearing > pcm->width))
++	      if (pcm && (pcm->lbearing < 0 || pcm->rbearing > it->pixel_width))
+ 		it->glyph_row->contains_overlapping_glyphs_p = true;
+ 	    }
+ 	  if (! stretched_p && it->pixel_width == 0)
+@@ -34349,6 +34361,7 @@ gui_produce_glyphs (struct it *it)
+   if (it->area == TEXT_AREA)
+     {
+       it->current_x += it->pixel_width;
++      it->advance_x = it->current_x;
+ 
+       if (it->continuation_lines_width
+ 	  && it->string_from_prefix_prop_p)
+diff --git a/test/src/font-tests.el b/test/src/font-tests.el
+index 532b04c66a7708ca0bfe855fb1d03f07c85c2a05..b498ba3ce12fdd8f5a437105064ad5c4bb38eefb 100644
+--- a/test/src/font-tests.el
++++ b/test/src/font-tests.el
+@@ -183,5 +183,40 @@ font-parse-xlfd-test
+                   :family)
+                  'name-with-lots-of-dashes)))
+ 
++(ert-deftest font-tests-cjk-advance ()
++  "Two halfwidth glyphs end at the same pixel as one fullwidth glyph."
++  (skip-unless (display-graphic-p))
++  (let ((family "Jetendard")
++        (face-font-rescale-alist nil))
++    (skip-unless (member family (font-family-list)))
++    (dolist (size '(15 16 17))
++      (let* ((frame (make-frame
++                     `((visibility . nil)
++                       (display . ,(frame-parameter nil 'display))
++                       (font . ,(format "%s:pixelsize=%d" family size)))))
++             (window (frame-selected-window frame)))
++        (unwind-protect
++            (with-selected-window window
++              (set-fontset-font nil ?가 (font-spec :family family) frame)
++              (with-temp-buffer
++                (set-window-buffer window (current-buffer))
++                ;; Measure complete lines, each with the same origin.
++                (dotimes (_ 20) (insert "AA"))
++                (insert "\n")
++                (dotimes (_ 20) (insert "가"))
++                (let ((font (font-at 1 window)))
++                  (skip-unless (and (memq (font-get font :type) '(ftcr ftcrhb))
++                                    (equal (font-xlfd-name font)
++                                           (font-xlfd-name (font-at 42 window)))))
++                  (should (= size (font-get font :size))))
++                (dolist (count '(1 2 7 20))
++                  (let ((ascii (car (window-text-pixel-size
++                                     window 1 (+ 1 (* 2 count)) t)))
++                        (hangul (car (window-text-pixel-size
++                                      window 42 (+ 42 count) t))))
++                    ;; Jetendard uses 1200 units per 1000-unit em for Hangul.
++                    (should (= ascii hangul (round (* 6 count size) 5)))))))
++          (delete-frame frame))))))
++
+ (provide 'font-tests)
+ ;;; font-tests.el ends here.
