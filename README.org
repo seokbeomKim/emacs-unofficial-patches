@@ -1,15 +1,15 @@
-#+title: GNU Emacs 비공식 패치
+#+title: Unofficial Patches for GNU Emacs
 
-두 패치는 필요한 것만 골라 적용할 수 있다. 두 패치 모두 GNU Emacs =emacs-31= 브랜치의 커밋(=93855621993=)에 적용할 수 있음을 확인했다.
+You can apply either patch independently. Both patches were verified to apply to commit =93855621993= on the GNU Emacs =emacs-31= branch.
 
-* 패치 목록
+* Patches
 
-- [[file:project-dispatch-input-method.patch][프로젝트 전환 메뉴의 단축키 입력]] — 한글 입력기가 켜져 있으면 =project-switch-project= 메뉴에서 =f= 키를 눌러도 ‘ㄹ’이 입력된다. 이 패치는 메뉴에서 단축키를 읽을 때만 입력기를 꺼서 =f= 키로 파일 찾기를 선택할 수 있게 한다.
-- [[file:cairo-fractional-glyph-advance.patch][Cairo 글리프 너비의 반올림 오차 보정]] — Cairo로 글자를 표시할 때 글리프 너비를 하나씩 반올림하면 영문 두 글자와 한글 한 글자의 끝 위치가 어긋날 수 있다. 이 패치는 반올림 오차를 다음 글리프의 위치를 계산할 때 반영한다. 함께 제공하는 =font-tests-cjk-advance= 테스트는 Jetendard에서 영문 두 글자와 한글 한 글자의 표시 너비가 같은지 확인한다.
+- [[file:project-dispatch-input-method.patch][Keyboard shortcuts in the project switching menu]] — When the Korean input method is active, pressing =f= in the =project-switch-project= menu produces ‘ㄹ’. This patch temporarily disables the input method while the menu reads a shortcut, so pressing =f= selects Find File.
+- [[file:cairo-fractional-glyph-advance.patch][Correct rounding errors in Cairo glyph advances]] — When Cairo renders text, rounding each glyph advance individually can cause two Latin letters and one Hangul character to end at different positions. This patch carries the rounding error forward when calculating the next glyph’s position. The included =font-tests-cjk-advance= test checks that two Latin letters have the same total display width as one Hangul character in Jetendard.
 
-* 적용 방법
+* Applying the patches
 
-Emacs 소스 트리의 최상위 디렉터리에서 아래 명령을 실행한다. 첫 번째 =git apply= 명령은 두 패치를 적용할 수 있는지 확인하고, 두 번째 명령은 실제로 적용한다. 하나만 적용하려면 두 명령에 해당 패치 파일만 남긴다.
+Run the commands below from the root of the Emacs source tree. The first =git apply= command checks whether both patches can be applied, and the second applies them. To apply just one patch, keep only its file path in both commands.
 
 #+begin_src sh
 patch_dir=~/workspace/emacs-unofficial-patches
@@ -17,4 +17,4 @@ git apply --check "$patch_dir/project-dispatch-input-method.patch" "$patch_dir/c
 git apply "$patch_dir/project-dispatch-input-method.patch" "$patch_dir/cairo-fractional-glyph-advance.patch"
 #+end_src
 
-Cairo 패치를 적용했다면 Emacs를 다시 빌드한다.
+If you applied the Cairo patch, rebuild Emacs.
